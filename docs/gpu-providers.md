@@ -1,186 +1,111 @@
-# GPU Provider Installation and Usage
+# Local models and Colab
 
-UniTTS loads GPU providers lazily. Installing `.[gpu]` supplies shared packages
-only; it does not install F5-TTS, Dia, Coqui TTS, or Qwen3-TTS.
-
-Before starting a provider that runs in the current Python environment, check
-CUDA availability there. On a cluster, run inside your GPU allocation.
-
-```bash
-python -c "import torch; print(torch.__version__, torch.version.cuda, torch.cuda.is_available())"
-```
-
-## Keep Provider Environments Separate
-
-Do not install every GPU stack into the Qwen environment. F5-TTS, Dia, and XTTS
-have independent Torch, Transformers, Python, and system-library
-requirements. Create one environment per provider, then install this checkout in
-that environment:
-
-```bash
-conda create -n unitts-f5 python=3.11
-conda activate unitts-f5
-# Run the following command from your UniTTS checkout.
-python -m pip install -e ".[gpu]"
-```
-
-Install a PyTorch build approved for the allocated GPU and driver before installing
-the provider package. Do not use the commands below to upgrade PyTorch blindly.
-
-## Qwen3-TTS
-
-```bash
-python -m pip install -U qwen-tts
-```
-
-The default UniTTS model is `Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice`. It accepts
-named speakers such as `ryan`; its language argument is normalized from `en` to
-`english` by UniTTS. This model variant does not support reference-audio cloning
-or description-driven voice design.
+Install UniTTS once in the notebook kernel. From a checkout at `/content/UniTTS`:
 
 ```python
-from unitts import TTSRequest, UniTTS
-
-with UniTTS(provider="qwen3-tts", device="cuda") as tts:
-    response = tts.synthesize(TTSRequest(
-        text="Hello from Qwen3-TTS.",
-        language="en",
-        voice="ryan",
-    ))
-
-open("qwen.wav", "wb").write(response.audio)
+%pip install -q -e /content/UniTTS
 ```
 
-## F5-TTS
-
-In a separate environment, install FFmpeg using your operating system's package manager,
-then install the official package:
-
-```bash
-python -m pip install f5-tts
-```
-
-F5-TTS performs best when `reference_text` is the accurate transcript of the
-reference audio.
+Then use ordinary notebook cells:
 
 ```python
-from unitts import TTSRequest, UniTTS
+from unitts import UniTTS
+from IPython.display import Audio, display
 
-with UniTTS(provider="f5-tts", device="cuda") as tts:
-    response = tts.synthesize(TTSRequest(
-        text="This is a cloned voice.",
-        reference_audio="reference.wav",
-        reference_text="Accurate transcript of reference.wav.",
-    ))
-
-open("f5.wav", "wb").write(response.audio)
+tts = UniTTS(provider="qwen3-tts", device="cuda")
+result = tts.synthesize("Hello from my isolated model environment.", voice="ryan")
+display(Audio(result.audio))
 ```
 
-## XTTS v2
+First use installs a separate Python 3.11 environment and the selected provider's
+dependencies. Torch, Transformers, NumPy, and audio packages stay outside the
+notebook kernel. No activation, Python downgrade, manual CUDA-wheel installation,
+custom kernel, or user-written worker script is needed. Reuse `tts` for later
+requests; call `tts.cleanup()` before switching models on a small GPU. Each
+instance owns a worker and can otherwise consume extra VRAM.
 
-Use the maintained Coqui package, not the unmaintained `TTS` PyPI package:
+Choose a GPU in **Runtime > Change runtime type** for GPU providers. UniTTS checks
+CUDA inside the managed interpreter and reports an error if unavailable; there
+is no silent GPU-to-CPU fallback. Explicit `device="cpu"` can be very slow.
+Qwen loads directly onto the selected device using PyTorch SDPA; FlashAttention
+installation is optional. It selects BF16 on supporting CUDA GPUs and FP32 otherwise.
+T4-class GPUs select FP32 based on native hardware capability; explicit FP16/BF16
+is rejected for the official Qwen wrapper. See the [Qwen precision and validation
+guide](qwen.md) for the observed FP16 failure, recovery steps and unverified
+Base/tokenizer GPU status. FP32 GPU revalidation remains pending.
+
+| Provider | Managed dependency profile | Typical request |
+| --- | --- | --- |
+| `piper` | Piper 1.3.0; ONNX, no Torch | Text, optionally `voice` |
+| `kokoro` | Kokoro 0.9.4; CPU Torch; pinned English spaCy model | Text, optionally `voice` |
+| `qwen3-tts` / `qwen-tts` | qwen-tts 0.1.1; Transformers 4.57.3 | Named voice by default; choose Base/VoiceDesign weights for those features |
+| `f5-tts` / `f5` | F5-TTS 1.1.10; matched Torch/TorchAudio/TorchCodec | Reference recording and accurate `reference_text` |
+| `dia` | Fixed upstream Git revision; Torch/TorchAudio 2.6.0 | `[S1]` / `[S2]` dialogue text |
+| `xtts-v2` / `xtts` | Coqui 0.27.2; Transformers 4.55.4 | Reference, language, upstream license acceptance |
+| `indextts` / `indextts-2.5` | Pinned upstream source and lock | Reference; [IndexTTS guide](indextts.md) |
+| `espeak` / `espeak-ng` | eSpeak system binary | Text |
+
+Linux x86_64/Colab uses shipped dependency locks. Other platforms and CPU-wheel
+variants resolve pinned primary packages separately, then save the exact result
+in their cache. These combinations have not all been validated on real GPUs.
+Model checkpoints download on first synthesis under their upstream licenses.
+Kokoro's profile includes English phonemization; upstream Japanese/Chinese
+language resources may require additional installation.
+
+For XTTS, review the [model terms](https://huggingface.co/coqui/XTTS-v2) before
+passing `accept_model_license=True` to `UniTTS`. UniTTS does not silently accept
+terms or allow interactive model prompts to hang its worker protocol.
+
+## Setup and diagnostics
+
+Every managed provider uses the same commands:
 
 ```bash
-# Example for a separate environment using CUDA 12.4 wheels:
-python -m pip install --upgrade --force-reinstall \
-  torch==2.6.0 torchaudio==2.6.0 \
-  --index-url https://download.pytorch.org/whl/cu124
-python -m pip install coqui-tts transformers==4.57.6
+unitts setup qwen3-tts --device cuda
+unitts doctor qwen3-tts
+unitts setup f5-tts --device cuda
+unitts doctor f5-tts
 ```
 
-`coqui-tts` requires both `torch` and `torchaudio`; it does not install either
-one. Their versions and CUDA build must match. The CUDA 12.4 pair above is an
-example, not a hardware check. Choose a compatible pair for your GPU and driver.
-The current UniTTS XTTS adapter rejects Transformers 5.1+; this example pins
-Transformers to `4.57.6`.
+The equivalent notebook API is `tts.setup()` and `tts.status()`. Generic setup
+prepares dependencies and checks imports/hardware; model weights load on first
+synthesis. IndexTTS also prepares its checkpoints during setup. Status never
+downloads or loads models. Setup logs report stages and paths; worker errors
+include their log path. Failed installs are not marked complete. Retrying reuses
+download caches. Configure `setup_timeout`, `load_timeout`, and `timeout` in the
+constructor when the connection or hardware needs more time.
 
-```python
-from unitts import TTSRequest, UniTTS
+Caches default to `~/.cache/unitts`; set `UNITTS_CACHE_DIR` or `cache_dir=...` to
+change it. `model_cache=...` controls model storage. Environments are shared by
+profile, while workers belong to instances. `auto_install=False` prevents automatic
+installation and reports the setup command.
 
-with UniTTS(provider="xtts-v2", device="cuda") as tts:
-    response = tts.synthesize(TTSRequest(
-        text="Hello from XTTS.",
-        language="en",
-        reference_audio="reference.wav",
-    ))
+Missing FFmpeg, SoX, eSpeak, libsndfile, and libgomp are installed automatically
+when required in root Colab runtimes. Other hosts receive the OS package command.
+Dia and IndexTTS need Git. Network access, disk space, compatible GPU drivers,
+and sufficient VRAM are still required.
 
-open("xtts.wav", "wb").write(response.audio)
-```
+## Existing environments and remote services
 
-## Dia
+`managed=False` opts into an expert-maintained environment. Its dependencies then
+become the caller's responsibility. `[cpu]`, `[gpu]`, and `[indextts]` remain
+compatibility aliases; they no longer install model packages in the host kernel.
+IndexTTS always uses its isolated upstream environment.
 
-Dia is installed from the official source repository. Keep it in its own
-environment because it can require a different Transformers/Torch combination.
+Hosted providers use credentials. `fish-speech` remains an HTTP client to a
+separately managed Fish Speech server; local Fish weights are not installed.
+
+## Validation
+
+Offline tests cover installation commands, host isolation, aliases, locks, worker
+reuse, framing, and failure cleanup. Run real setup and synthesis explicitly:
 
 ```bash
-python -m pip install git+https://github.com/nari-labs/dia.git
+UNITTS_TEST_MANAGED_SETUP=1 UNITTS_TEST_PROVIDER=piper UNITTS_TEST_DEVICE=cpu \
+  python -m pytest tests/test_managed_providers.py -m integration
 ```
 
-Dia expects dialogue tags. Keep generations moderately sized and alternate
-`[S1]` and `[S2]`.
-
-```python
-from unitts import TTSRequest, UniTTS
-
-with UniTTS(provider="dia", device="cuda") as tts:
-    response = tts.synthesize(TTSRequest(
-        text="[S1] Hello there. [S2] Hello back. [S1] Nice to meet you.",
-        language="en",
-    ))
-
-open("dia.wav", "wb").write(response.audio)
-```
-
-## Fish Speech
-
-`fish-speech` is a client for the official self-hosted Fish Speech API, not the
-Fish Audio cloud provider (`fish` / `fish-audio`). Keep the Fish Speech checkout
-and its model environment separate from UniTTS. The smaller
-`openaudio-s1-mini` checkpoint is intended for local deployment; the S2 model
-requires at least 24 GB of VRAM.
-
-```bash
-git clone https://github.com/fishaudio/fish-speech.git
-cd fish-speech
-# Follow the upstream installation instructions for this environment.
-hf download fishaudio/openaudio-s1-mini --local-dir checkpoints/openaudio-s1-mini
-python -m tools.api_server \
-  --listen 127.0.0.1:8080 \
-  --llama-checkpoint-path checkpoints/openaudio-s1-mini \
-  --decoder-checkpoint-path checkpoints/openaudio-s1-mini/codec.pth \
-  --decoder-config-name modded_dac_vq
-```
-
-With the server running, use UniTTS from its own environment. The default
-endpoint is `http://127.0.0.1:8080/v1/tts`.
-
-```python
-from unitts import TTSRequest, UniTTS
-
-with UniTTS(provider="fish-speech") as tts:
-    response = tts.synthesize(TTSRequest(
-        text="(excited) Hello from Fish Speech.",
-        reference_audio="reference.wav",
-        reference_text="Accurate transcript of reference.wav.",
-    ))
-
-open("fish-speech.wav", "wb").write(response.audio)
-```
-
-Pass `endpoint="http://host:port/v1/tts"` to `UniTTS` when the Fish Speech
-server is not local.
-
-## IndexTTS-2.5
-
-IndexTTS uses a managed environment rather than your current Python's GPU stack.
-Install `.[indextts]`, then use `UniTTS(provider="indextts")` for setup, status,
-and synthesis. See [the IndexTTS guide](indextts.md) for the full workflow and
-the explicit real-GPU test. Ordinary unit tests do not download model weights.
-
-## Upstream References
-
-- [Qwen3-TTS](https://github.com/QwenLM/Qwen3-TTS)
-- [F5-TTS installation](https://github.com/SWivid/F5-TTS)
-- [Dia installation](https://github.com/nari-labs/dia)
-- [Coqui TTS installation](https://coqui-tts.readthedocs.io/en/latest/installation.html)
-- [Fish Speech self-hosting](https://docs.fish.audio/developer-guide/self-hosting/running-inference)
+Cloning models also need `UNITTS_TEST_REFERENCE` and, where required,
+`UNITTS_TEST_REFERENCE_TEXT`. The [Colab notebook](../examples/colab.ipynb) runs
+setup and real synthesis while checking that notebook package versions stay
+unchanged. Dependency resolution and offline tests do not certify GPU audio quality.
