@@ -57,6 +57,18 @@ class OutputFormat(StrEnum):
 AudioFormat = OutputFormat
 
 
+class AudioChunk(BaseModel):
+    """Ordered mono PCM S16LE audio; the final marker has no data."""
+
+    request_id: str = ""
+    sequence: int = Field(default=0, ge=0)
+    start_sample: int = Field(default=0, ge=0)
+    sample_rate: int = Field(gt=0)
+    encoding: OutputFormat = OutputFormat.PCM_S16LE
+    data: bytes
+    final: bool = False
+
+
 class TTSRequest(BaseModel):
     """Universal text-to-speech request.
 
@@ -139,7 +151,7 @@ class TTSResponse(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
     audio: bytes
-    sample_rate: int | None = 24000
+    sample_rate: int | None = None
     duration_seconds: float = 0.0
     output_format: OutputFormat = OutputFormat.WAV
     provider: str | None = None
@@ -161,6 +173,18 @@ class TTSResponse(BaseModel):
 
     @model_validator(mode="after")
     def _fill_common_metadata(self) -> "TTSResponse":
+        # A WAV header is authoritative; provider-request defaults aren't evidence
+        # of the encoded audio's rate or duration.
+        if self.output_format == OutputFormat.WAV and self.audio[:4] == b"RIFF":
+            import io
+            import wave
+
+            try:
+                with wave.open(io.BytesIO(self.audio), "rb") as reader:
+                    self.sample_rate = reader.getframerate()
+                    self.duration_seconds = reader.getnframes() / reader.getframerate()
+            except (wave.Error, EOFError):
+                pass
         if self.provider is None:
             provider = self.metadata.get("provider")
             self.provider = str(provider) if provider is not None else None
