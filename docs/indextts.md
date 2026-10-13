@@ -10,13 +10,13 @@ driver compatibility, VRAM requirements and the Docker image need GPU validation
 From the UniTTS checkout:
 
 ```bash
-python -m pip install -e ".[indextts]"
+python -m pip install -e .
 ```
 
 In Colab, with a GPU runtime and the repository at `/content/UniTTS`:
 
 ```python
-%pip install -e "/content/UniTTS[indextts]"
+%pip install -e /content/UniTTS
 ```
 
 Use normal notebook cells. No environment activation, upstream imports, custom
@@ -164,7 +164,12 @@ The SDK exposes the same diagnostics as `tts.status()` and capabilities as
 applications do not need to instantiate IndexTTS providers or environment managers.
 
 Default limits: setup commands/downloads 1800s each, model loading 600s, generation
-300s. Override `setup_timeout`, `load_timeout`, and `timeout` in the constructor.
+adaptive per-chunk deadlines (at least 300s, increasing with text length and slower
+speech). Long text is split at sentence/word boundaries into at most 400 characters
+per call and merged into one WAV. Override `chunk_chars` (50–2000),
+`setup_timeout`, `load_timeout`, and per-chunk `timeout` in the constructor.
+Chunk progress is logged. If a later chunk fails, `IndexTTSSynthesisError` exposes
+`partial_response` containing completed audio and `remaining_text` for a retry.
 A timeout or worker error terminates the process; the next call starts a fresh
 one. A long generation can therefore be interrupted without poisoning the
 notebook's CUDA context. First load can fetch auxiliary files and take longer.

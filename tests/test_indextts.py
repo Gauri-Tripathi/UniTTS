@@ -330,7 +330,7 @@ async def test_service_adapter_maps_shared_request(reference, monkeypatch):
     from unitts.engines.indextts import IndexTTSEngine
 
     engine = IndexTTSEngine()
-    await engine.load(LoadContext(replica_id="test", device="auto"))
+    await engine.load(LoadContext(device="auto"))
     result = TTSResponse(audio=b"wav", sample_rate=22050, duration_seconds=1)
     synthesize = Mock(return_value=result)
     monkeypatch.setattr(IndexTTSProvider, "synthesize", synthesize)

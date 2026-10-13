@@ -3,6 +3,7 @@
 from unitts.core.capabilities import Capabilities
 from unitts.core.engine import UniTTS
 from unitts.core.schemas import (
+    AudioChunk,
     AudioFormat,
     DialogueRequest,
     DialogueTurn,
@@ -13,6 +14,7 @@ from unitts.core.schemas import (
 )
 
 __all__ = [
+    "AudioChunk",
     "Capabilities",
     "AudioFormat",
     "DialogueRequest",
