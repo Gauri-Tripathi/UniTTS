@@ -19,21 +19,19 @@ from unitts.workers.protocol import serve as serve_protocol
 
 async def serve() -> None:
     engine_id = os.environ.get("UNITTS_ENGINE_ID", "dummy")
-    replica_id = os.environ.get("UNITTS_REPLICA_ID", f"{engine_id}-0")
+    device = os.environ.get("UNITTS_DEVICE", "auto")
     registry = build_registry()
     worker = EngineWorker(registry.create(engine_id))
 
     async def dispatch(envelope: dict[str, Any]) -> dict[str, Any]:
         operation = envelope.get("operation")
         if operation == "load":
-            await worker.load(LoadContext.model_validate(envelope.get("context", {
-                "replica_id": replica_id, "device": os.environ.get("UNITTS_DEVICE", "auto"),
-            })))
+            await worker.load(LoadContext.model_validate(envelope.get("context", {"device": device})))
             return {"loaded": True}
         if operation not in {"generate", "health", "unload"}:
             raise ValueError(f"Unsupported operation: {operation}")
         if worker.state is ReplicaState.UNLOADED and operation != "unload":
-            await worker.load(LoadContext(replica_id=replica_id, device=os.environ.get("UNITTS_DEVICE", "auto")))
+            await worker.load(LoadContext(device=device))
         if operation == "generate":
             request = SynthesisRequest.model_validate(envelope["request"])
             result = await worker.generate(request, InferenceContext(request_id=request.request_id, tenant_id=envelope.get("tenant_id", "local")))

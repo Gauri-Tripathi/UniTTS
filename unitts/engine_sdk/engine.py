@@ -33,15 +33,14 @@ class SpeechEngine(ABC):
     async def generate(self, request: SynthesisRequest, context: InferenceContext) -> AudioResult: ...
 
     @abstractmethod
-    async def stream(self, request: SynthesisRequest, context: InferenceContext) -> AsyncIterator[AudioChunk]:
-        if False:
-            yield AudioChunk(request_id="", sequence=0, start_sample=0, sample_rate=1, encoding="pcm_s16le", data=b"")
+    def stream(self, request: SynthesisRequest, context: InferenceContext) -> AsyncIterator[AudioChunk]: ...
 
     @abstractmethod
     async def unload(self) -> None: ...
 
-    @abstractmethod
-    def estimate_resources(self, request: SynthesisRequest) -> ResourceEstimate: ...
+    def estimate_resources(self, request: SynthesisRequest) -> ResourceEstimate:
+        """CUDA engines can supply a request-specific memory requirement."""
+        return ResourceEstimate()
 
     @abstractmethod
     async def health(self) -> EngineHealth: ...

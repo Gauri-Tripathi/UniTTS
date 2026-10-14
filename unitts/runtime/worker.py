@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 
 from unitts.contracts import (
     AudioChunk,
@@ -42,21 +42,40 @@ class EngineWorker:
         except Exception:
             # A request failure is isolated to the worker boundary. The process manager
             # may inspect health and restart without crashing the API process.
-            health = await self.engine.health()
-            if not health.healthy:
+            try:
+                health = await self.engine.health()
+            except Exception:
                 self.state = ReplicaState.FAILED
+            else:
+                if not health.healthy:
+                    self.state = ReplicaState.FAILED
             raise
         finally:
             if self.state is ReplicaState.ACTIVE:
                 self.state = ReplicaState.WARM
 
-    async def stream(self, request: SynthesisRequest, context: InferenceContext) -> AsyncIterator[AudioChunk]:
+    async def stream(self, request: SynthesisRequest, context: InferenceContext) -> AsyncGenerator[AudioChunk, None]:
         if self.state is not ReplicaState.WARM:
             raise EngineUnavailableError(f"Worker is {self.state}")
         self.state = ReplicaState.ACTIVE
         try:
-            async for chunk in self.engine.stream(request, context):
-                yield chunk
+            stream = self.engine.stream(request, context)
+            try:
+                async for chunk in stream:
+                    yield chunk
+            finally:
+                close = getattr(stream, "aclose", None)
+                if close:
+                    await close()
+        except Exception:
+            try:
+                health = await self.engine.health()
+            except Exception:
+                self.state = ReplicaState.FAILED
+            else:
+                if not health.healthy:
+                    self.state = ReplicaState.FAILED
+            raise
         finally:
             if self.state is ReplicaState.ACTIVE:
                 self.state = ReplicaState.WARM
