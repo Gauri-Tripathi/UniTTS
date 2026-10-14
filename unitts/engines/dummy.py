@@ -18,7 +18,6 @@ from unitts.contracts import (
     LicenseInfo,
     LoadContext,
     ReplicaState,
-    ResourceEstimate,
     SynthesisRequest,
 )
 from unitts.engine_sdk import SpeechEngine
@@ -38,7 +37,7 @@ class DummyEngine(SpeechEngine):
             engine_id="dummy", family="Dummy", engine_version="1.0.0",
             protocol_versions=["1.0"], status=EngineStatus.READY,
             entrypoint="unitts.engines.dummy:DummyEngine", upstream_code="first-party",
-            capabilities=EngineCapabilities(streaming=True, execution_strategy="simple", safe_pause_boundaries=True, supports_seed=True),
+            capabilities=EngineCapabilities(streaming=True, streaming_mode="native", supports_seed=True),
             license=LicenseInfo(code="MIT", weights="none", commercial_use="allowed"),
         )
 
@@ -84,9 +83,6 @@ class DummyEngine(SpeechEngine):
 
     async def unload(self) -> None:
         self.loaded = False
-
-    def estimate_resources(self, request: SynthesisRequest) -> ResourceEstimate:
-        return ResourceEstimate(host_memory_mb=1, estimated_seconds=len(request.text) / 1000)
 
     async def health(self) -> EngineHealth:
         return EngineHealth(healthy=self.loaded, state=ReplicaState.WARM if self.loaded else ReplicaState.UNLOADED)

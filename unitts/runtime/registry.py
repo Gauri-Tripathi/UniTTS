@@ -7,7 +7,7 @@ from typing import Any
 
 import yaml
 
-from unitts.contracts import EngineManifest
+from unitts.contracts import EngineManifest, EngineStatus
 from unitts.engine_sdk import SpeechEngine
 
 
@@ -49,10 +49,20 @@ class EngineRegistry:
     def list(self, *, public_only: bool = True) -> list[EngineManifest]:
         values: Iterable[EngineManifest] = self._manifests.values()
         if public_only:
-            values = (item for item in values if not item.engine_id.startswith("research."))
+            values = (item for item in values if not item.engine_id.startswith("research.") and self.is_runnable(item))
         return sorted(values, key=lambda item: item.engine_id)
 
+    def is_runnable(self, manifest: EngineManifest) -> bool:
+        return manifest.status in {EngineStatus.READY, EngineStatus.EXPERIMENTAL} and bool(manifest.entrypoint or manifest.engine_id in self._factories)
+
+    def require_runnable(self, engine_id: str) -> EngineManifest:
+        manifest = self.get(engine_id)
+        if not self.is_runnable(manifest):
+            raise KeyError(f"Engine {engine_id} has no runnable implementation")
+        return manifest
+
     def create(self, engine_id: str) -> SpeechEngine:
+        self.require_runnable(engine_id)
         factory = self._factories.get(engine_id)
         if factory is None:
             manifest = self.get(engine_id)

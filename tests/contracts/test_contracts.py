@@ -28,16 +28,14 @@ def test_manifest_validation_and_protocol_rejection() -> None:
         EngineManifest.model_validate({"engine_id": "Bad ID"})
 
 
-def test_catalogue_contains_remaining_model_families_and_dummy() -> None:
+def test_catalogue_only_advertises_runnable_engines() -> None:
     registry = EngineRegistry()
     registry.discover([Path("engines")])
     public = registry.list()
     model_families = [item for item in public if item.engine_id != "dummy"]
     assert any(item.engine_id == "dummy" for item in public)
-    assert {item.family for item in model_families} == {
-        "Qwen3-TTS", "F5-TTS", "Fish Audio S2 Pro",
-        "IndexTTS-2.5", "XTTS-v2",
-    }
+    assert {item.family for item in model_families} == {"Qwen3-TTS", "IndexTTS-2.5"}
+    assert {item.engine_id for item in registry.list(public_only=False)} >= {"f5-tts", "fish-s2-pro", "xtts-v2"}
 
 
 def test_all_manifests_validate() -> None:

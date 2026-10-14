@@ -8,10 +8,10 @@ entrypoint: unitts.engines.indextts:IndexTTSEngine
 upstream_code: https://github.com/index-tts/index-tts/tree/d9e41aac89fd00b3d71497fddb287b7f24613712
 checkpoints: [IndexTeam/IndexTTS-2.5]
 capabilities:
-  streaming: false
+  streaming: true
+  streaming_mode: segments
   voice_cloning: true
   languages: [en, zh, ja, es, ar]
-  execution_strategy: autoregressive
 hardware:
   accelerator: cuda
   cuda_runtime: 12.8 (upstream locked Torch build)
@@ -22,6 +22,6 @@ license:
   notes: Upstream terms apply to separately downloaded code and weights; see upstream LICENSE.
 limitations:
   - Experimental; real-GPU validation required
-  - WAV only; one local reference
-  - Streaming not implemented
+  - One local reference
+  - Streaming generates independent text segments
   - No guaranteed minimum VRAM profile

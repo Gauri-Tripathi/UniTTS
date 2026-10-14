@@ -9,8 +9,6 @@ upstream_code: first-party
 checkpoints: []
 capabilities:
   streaming: true
-  execution_strategy: simple
-  safe_pause_boundaries: true
 hardware: {accelerator: cpu, min_vram_gb: 0}
 license: {code: MIT, weights: none, commercial_use: allowed}
 limitations: [Synthetic test audio only]

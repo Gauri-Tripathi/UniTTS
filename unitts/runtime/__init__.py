@@ -1,4 +1,4 @@
-"""Scheduling, workers, device placement, and streaming orchestration."""
+"""Bounded single-machine admission and engine execution."""
 
 from unitts.runtime.runtime import UniTTSRuntime
 

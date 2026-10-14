@@ -22,5 +22,5 @@ class IndexTTSEngine(ProviderEngine):
             hardware=HardwareRequirements(accelerator="cuda", cuda_runtime="12.8 (upstream locked Torch build)"),
             license=LicenseInfo(code="LicenseRef-Bilibili-IndexTTS", weights="bilibili Model Use License Agreement", commercial_use="restricted",
                                 notes="Upstream terms apply to separately downloaded code and weights; see upstream LICENSE."),
-            limitations=["Experimental; real-GPU validation required", "WAV only; one local reference", "Streaming not implemented", "No guaranteed minimum VRAM profile"],
+            limitations=["Experimental; real-GPU validation required", "One local reference", "Streaming generates independent text segments", "No guaranteed minimum VRAM profile"],
         )

@@ -20,5 +20,5 @@ class Qwen3TTSEngine(ProviderEngine):
             capabilities=Qwen3TTSProvider.capabilities.model_copy(deep=True),
             hardware=HardwareRequirements(accelerator="cuda"),
             license=LicenseInfo(code="Apache-2.0 (verify upstream version)", weights="checkpoint-specific; verify", commercial_use="verify"),
-            limitations=["Requires an isolated qwen-tts/Torch environment", "Streaming adapter is not yet validated"],
+            limitations=["Requires an isolated qwen-tts/Torch environment", "Streaming generates independent text segments; real-GPU validation required"],
         )
