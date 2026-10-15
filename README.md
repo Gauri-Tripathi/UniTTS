@@ -5,7 +5,9 @@ It includes a Python SDK, command-line interface, local web UI, and an experimen
 service runtime for isolated speech engines.
 
 > **Project status:** pre-release. Piper is the recommended local CPU path. Other
-> providers require their own credentials, packages, model weights, and hardware.
+> Hosted providers require credentials; local models need network access, disk
+> space and compatible hardware. UniTTS installs their Python dependencies in
+> separate managed environments.
 
 ## Highlights
 
@@ -22,7 +24,7 @@ UniTTS requires Python 3.11 or newer. From the repository root in WSL or Linux:
 ```bash
 python3 -m venv .venv-wsl
 source .venv-wsl/bin/activate
-python -m pip install -e ".[cpu]"
+python -m pip install -e .
 
 export UNITTS_PIPER_MODEL_CACHE="$PWD/.unitts-cache/piper"
 unitts synthesize \
@@ -34,6 +36,20 @@ unitts synthesize \
 
 The first Piper request downloads the selected voice. Later requests reuse the
 cached model and run locally on CPU.
+
+In Colab, install this checkout into the notebook kernel once:
+
+```python
+%pip install -q -e /content/UniTTS
+```
+
+Then use `UniTTS(provider="qwen3-tts", device="cuda")` or another local provider
+in ordinary cells. First use creates its isolated Python 3.11 environment; the
+notebook's Torch and Transformers are untouched. `tts.setup()` prepares dependencies
+explicitly, and `tts.status()` inspects paths without downloads. See the
+[managed provider guide](docs/gpu-providers.md) and [Colab notebook](examples/colab.ipynb).
+Qwen on T4 defaults to FP32 for stability. Its Base and standalone tokenizer GPU
+validation remains incomplete; see [Qwen precision and test status](docs/qwen.md).
 
 ## Python API
 
@@ -59,7 +75,7 @@ print(result.metadata)
 Install the lightweight managed-engine tools into your current environment:
 
 ```bash
-python -m pip install -e ".[indextts]"
+python -m pip install -e .
 ```
 
 Then use the same Python API, including in a Colab Python 3.13 notebook:
@@ -116,6 +132,60 @@ The web UI retains the selected model between requests, reducing repeated infere
 startup cost. The `unitts-api` command starts the experimental engine runtime; its
 `dummy` engine generates test tones rather than speech.
 
+The service can run a CPU request alongside a CUDA request. Calls on the same
+device run one at a time, and only one GPU engine stays resident. Set
+`streaming: true` on a generation request to receive chunks. The former `mode`
+field is no longer accepted. GPU admission checks GPU 0 free VRAM
+using `nvidia-smi`, the engine's memory budget, and a 512 MiB safety margin. These
+budgets are estimates, not an OOM guarantee. Engines without a known budget,
+including IndexTTS, require an explicit measured value through
+`create_app(gpu_memory_mb={"indextts-2.5": measured_peak_mb})` in a custom app factory.
+
+Job retention defaults to 128 jobs, 64 MiB of audio, and 15 minutes after completion.
+Completed jobs are evicted first; a full active-job store rejects submissions with
+HTTP 429. Expired/evicted job URLs return 404. Oversized audio is rejected rather
+than retained. Configure limits using `create_app(max_jobs=..., max_audio_bytes=...,
+job_ttl_seconds=...)`. Limits apply per service process; use a single API worker.
+
+`/health` checks process liveness. `/ready` checks admission and loaded-engine
+health; `/ready?engine_id=qwen3-tts` returns 503 until that engine has successfully
+generated audio. Readiness never downloads or warms models. HTTP and WebSocket
+stream subscribers share the existing job's inference and bounded replay buffer.
+Cancelling running work marks it `cancelling` until its
+model call finishes, then discards the result; it does not interrupt GPU kernels.
+
+## Streaming
+
+For Qwen3-TTS CustomVoice on a warm vLLM-Omni server, see the
+[optional qwen-omni provider](docs/qwen-omni.md).
+
+`tts.stream(text)` yields ordered `AudioChunk` objects containing mono PCM S16LE
+bytes, the actual sample rate, sample offsets, and a final marker. Piper and
+Kokoro emit their generated segments. Qwen and IndexTTS synthesize independent
+text segments incrementally; this is segmented streaming, not token streaming.
+Inspect `tts.capabilities.streaming` and `.streaming_mode` before use.
+
+```python
+from contextlib import closing
+import wave
+from unitts import UniTTS
+
+with UniTTS(provider="piper", device="cpu") as tts:
+    with closing(tts.stream("First sentence. Second sentence.")) as chunks:
+        with wave.open("stream.wav", "wb") as output:
+            output.setnchannels(1)
+            output.setsampwidth(2)
+            for chunk in chunks:
+                if chunk.sequence == 0:
+                    output.setframerate(chunk.sample_rate)
+                output.writeframes(chunk.data)
+```
+
+For the service, POST a generation with `"streaming": true`, then GET or open a
+WebSocket at `/v1/speech/generations/{job_id}/stream`. Both subscribe to the same
+job; reconnect with `?after=<last_sequence>` to replay remaining retained chunks.
+See the [streaming guide](docs/streaming.md) for framing, output, and cancellation.
+
 ## Development
 
 ```bash
@@ -123,8 +193,9 @@ python -m pip install -e ".[dev,service]"
 python -m pytest -q
 ```
 
-GPU engines should use separate environments because their PyTorch, CUDA, and model
-package requirements can conflict. Normal tests do not download model weights.
+Local engines use separate managed environments because their Python and model
+dependencies can conflict. `managed=False` opts into an expert-maintained
+environment. Normal tests do not download model weights.
 
 ## Project layout
 
