@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import html
-import time
 from typing import Any
 
 import requests
@@ -63,10 +62,10 @@ class ElevenLabsProvider(HttpProvider):
     capabilities = CapabilityMatrix(
         provider_type=ProviderType.API,
         languages=["auto"],
-        voice_cloning=True,
+        voice_cloning=False,
         streaming=False,
-        emotion=True,
-        speed=True,
+        emotion=False,
+        speed=False,
         output_formats=["mp3"],
     )
 
@@ -107,9 +106,10 @@ class FishAudioProvider(HttpProvider):
     capabilities = CapabilityMatrix(
         provider_type=ProviderType.API,
         languages=["auto"],
-        voice_cloning=True,
+        voice_cloning=False,
         streaming=False,
         output_formats=["mp3", "wav"],
+        notes="Uses existing voice reference IDs via voice; uploading reference_audio is not implemented.",
     )
 
     def synthesize(self, request: TTSRequest) -> TTSResponse:
@@ -137,7 +137,7 @@ class FishAudioProvider(HttpProvider):
 @ProviderRegistry.register("smallest")
 @ProviderRegistry.register("smallest-ai")
 class SmallestAIProvider(HttpProvider):
-    """Smallest AI low-latency TTS provider."""
+    """Smallest AI unified TTS endpoint with an explicit model/voice pairing."""
 
     name = "smallest"
     capabilities = CapabilityMatrix(
@@ -146,6 +146,7 @@ class SmallestAIProvider(HttpProvider):
         streaming=False,
         speed=True,
         output_formats=["wav", "mp3"],
+        max_text_length=8000,
     )
 
     def synthesize(self, request: TTSRequest) -> TTSResponse:
@@ -153,16 +154,34 @@ class SmallestAIProvider(HttpProvider):
         api_key = self.options.get("api_key")
         if not api_key:
             raise ValueError("Smallest AI provider requires api_key or UNITTS_SMALLEST_API_KEY")
-        endpoint = self.options.get("endpoint", "https://waves-api.smallest.ai/api/v1/lightning/get_speech")
+        text = request.text or request.ssml or request.phonemes or ""
+        if len(text.strip()) > 8000:
+            raise ValueError("Smallest AI accepts at most 8000 text characters per request")
+        if request.output_format.value not in self.capabilities.output_formats:
+            raise ValueError("Smallest AI supports wav or mp3 output")
+        sample_rate = request.sample_rate or 24000
+        speed = request.speed if request.speed is not None else 1.0
+        if sample_rate not in {8000, 16000, 24000, 44100}:
+            raise ValueError("Smallest AI sample_rate must be 8000, 16000, 24000, or 44100")
+        if not 0.5 <= speed <= 2.0:
+            raise ValueError("Smallest AI speed must be between 0.5 and 2.0")
+        endpoint = self.options.get("endpoint", "https://api.smallest.ai/waves/v1/tts")
+        model = self.options.get("model", "lightning_v3.1_pro")
+        default_voice = "olivia" if model == "lightning_v3.1" else "kaitlyn"
+        voice = request.voice or self.options.get("voice", default_voice)
         payload = {
-            "text": request.text or request.ssml or request.phonemes or "",
-            "voice_id": request.voice or self.options.get("voice", "emily"),
-            "sample_rate": request.sample_rate or 24000,
-            "speed": request.speed or 1.0,
+            "text": text,
+            "voice_id": voice,
+            "model": model,
+            "sample_rate": sample_rate,
+            "speed": speed,
             "output_format": request.output_format.value,
         }
+        if request.language:
+            payload["language"] = request.language
         audio = self._post_audio(endpoint, headers={"Authorization": f"Bearer {api_key}"}, json=payload)
-        return TTSResponse(audio=audio, sample_rate=payload["sample_rate"], output_format=request.output_format, metadata={"provider": self.name}, warnings=warnings)
+        return TTSResponse(audio=audio, sample_rate=sample_rate, output_format=request.output_format,
+                           metadata={"provider": self.name, "model": model, "voice": voice}, warnings=warnings)
 
 
 @ProviderRegistry.register("azure")
@@ -247,10 +266,3 @@ def _azure_format(output_format: OutputFormat) -> str:
         OutputFormat.FLAC: "riff-24khz-16bit-mono-pcm",
     }
     return mapping[output_format]
-
-
-def rate_limit_sleep(retry_after: str | None) -> None:
-    """Sleep for a provider rate-limit response header."""
-
-    if retry_after and retry_after.isdigit():
-        time.sleep(min(int(retry_after), 30))
