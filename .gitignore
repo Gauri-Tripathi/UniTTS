@@ -36,9 +36,17 @@ build/
 # Local scratch script; may contain credentials.
 /try.py
 
+# Private local guides; never include them in normal staging.
+/local-docs/
+
 # Operating-system metadata.
 .DS_Store
 Thumbs.db
 Desktop.ini
 
 # Keep source, documentation, manifests, and lockfiles visible to Git.
+
+# Local Modal GPU tests, launchers and generated audio/reports.
+/modal-tests/
+/outputs/
+.modal.toml
