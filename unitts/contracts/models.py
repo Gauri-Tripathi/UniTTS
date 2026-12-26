@@ -10,16 +10,12 @@ from uuid import uuid4
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from unitts.core.capabilities import EngineCapabilities as EngineCapabilities
+from unitts.core.schemas import AudioChunk as AudioChunk
 from unitts.core.schemas import OutputFormat, TTSRequest
 from unitts.workers.protocol import PROTOCOL_VERSION as PROTOCOL_VERSION
 
 AudioFormat = OutputFormat
 AudioEncoding = OutputFormat
-
-
-class GenerationMode(StrEnum):
-    REALTIME = "realtime"
-    ASYNCHRONOUS = "asynchronous"
 
 
 class EngineStatus(StrEnum):
@@ -36,8 +32,6 @@ class ReplicaState(StrEnum):
     LOADING = "LOADING"
     WARM = "WARM"
     ACTIVE = "ACTIVE"
-    DRAINING = "DRAINING"
-    EVICTING = "EVICTING"
     FAILED = "FAILED"
 
 
@@ -58,7 +52,6 @@ class SynthesisRequest(TTSRequest):
     engine_id: str | None = None
     reference: VoiceReference | None = None
     stream: bool = Field(default=False, validation_alias=AliasChoices("streaming", "stream"), serialization_alias="streaming")
-    mode: GenerationMode = GenerationMode.REALTIME
 
     @property
     def streaming(self) -> bool:
@@ -90,6 +83,8 @@ class SynthesisRequest(TTSRequest):
         """Translate the HTTP envelope once; providers only execute TTSRequest."""
         values = self.model_dump(include=set(TTSRequest.model_fields), exclude_unset=True)
         values.update(text=self.text, output_format=self.output_format.value, stream=self.streaming)
+        if self.streaming and "output_format" not in self.model_fields_set:
+            values["output_format"] = OutputFormat.PCM_S16LE
         if self.reference:
             values["reference_audio"] = self.reference.uri
             if self.reference.transcript is not None:
@@ -106,16 +101,6 @@ class AudioResult(BaseModel):
     engine_id: str
     artifact_uri: str | None = None
     metadata: dict[str, Any] = Field(default_factory=dict)
-
-
-class AudioChunk(BaseModel):
-    request_id: str
-    sequence: int = Field(ge=0)
-    start_sample: int = Field(ge=0)
-    sample_rate: int = Field(gt=0)
-    encoding: AudioEncoding
-    data: bytes
-    final: bool = False
 
 
 class LicenseInfo(BaseModel):
@@ -171,25 +156,9 @@ class EngineManifest(BaseModel):
 
 class ResourceEstimate(BaseModel):
     gpu_memory_mb: int = Field(default=0, ge=0)
-    host_memory_mb: int = Field(default=0, ge=0)
-    estimated_seconds: float = Field(default=0.0, ge=0.0)
-    token_count: int | None = Field(default=None, ge=0)
-    frame_count: int | None = Field(default=None, ge=0)
-
-
-class ExecutionPlan(BaseModel):
-    request_id: str
-    engine_id: str
-    replica_id: str
-    strategy: str
-    tenant_id: str
-    priority: int = 0
-    protocol_version: str = PROTOCOL_VERSION
-    resource_estimate: ResourceEstimate
 
 
 class LoadContext(BaseModel):
-    replica_id: str
     device: str = "cpu"
     protocol_version: str = PROTOCOL_VERSION
     model_cache: str | None = None
@@ -199,8 +168,6 @@ class LoadContext(BaseModel):
 class InferenceContext(BaseModel):
     request_id: str
     tenant_id: str = "local"
-    deadline_monotonic: float | None = None
-    trace_id: str | None = None
 
 
 class EngineHealth(BaseModel):

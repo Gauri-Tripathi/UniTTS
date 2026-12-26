@@ -40,7 +40,7 @@ def main(verbose: bool = False) -> None:
 
 
 @main.command()
-@click.argument("provider", type=click.Choice(["indextts", "indextts-2.5", "index-tts"]))
+@click.argument("provider")
 @click.option("--cache-dir", type=click.Path(file_okay=False, path_type=Path))
 @click.option("--model-dir", type=click.Path(exists=True, file_okay=False, path_type=Path))
 @click.option("--device", type=click.Choice(["auto", "cuda", "cpu"]), default="auto")
@@ -52,7 +52,7 @@ def setup(provider: str, cache_dir: Path | None, model_dir: Path | None, device:
 
 
 @main.command()
-@click.argument("provider", type=click.Choice(["indextts", "indextts-2.5", "index-tts"]))
+@click.argument("provider")
 @click.option("--cache-dir", type=click.Path(file_okay=False, path_type=Path))
 @click.option("--model-dir", type=click.Path(file_okay=False, path_type=Path))
 @user_errors
@@ -69,6 +69,7 @@ def doctor(provider: str, cache_dir: Path | None, model_dir: Path | None) -> Non
 @click.option("--voice", help="Voice id or model voice name.")
 @click.option("--language", help="Language code.")
 @click.option("--reference-audio", type=click.Path(exists=True, dir_okay=False, path_type=Path), help="Reference recording for voice cloning.")
+@click.option("--reference-text", help="Exact transcript of the reference recording.")
 @click.option("--emotion", help="Emotion supported by the selected provider.")
 @click.option("--speed", type=float, help="Speech speed multiplier.")
 @click.option("--pitch", type=float, help="Pitch in semitones where supported.")
@@ -83,6 +84,7 @@ def synthesize(
     voice: str | None,
     language: str | None,
     reference_audio: Path | None,
+    reference_text: str | None,
     emotion: str | None,
     speed: float | None,
     pitch: float | None,
@@ -114,6 +116,7 @@ def synthesize(
         voice=voice,
         language=language,
         reference_audio=reference_audio,
+        reference_text=reference_text,
         emotion=emotion,
         speed=speed,
         pitch=pitch,

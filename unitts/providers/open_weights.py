@@ -6,8 +6,10 @@ All heavy model packages are imported lazily inside provider methods.
 from __future__ import annotations
 
 import base64
+import io
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlparse
 
 import requests
@@ -30,6 +32,7 @@ class KokoroProvider(HttpProvider):
         languages=["en", "ja", "zh", "es", "fr", "hi", "it", "pt"],
         speed=True,
         output_formats=["wav"],
+        streaming=True, streaming_mode="segments",
         notes="Uses the installed kokoro package API.",
     )
 
@@ -40,25 +43,31 @@ class KokoroProvider(HttpProvider):
     def synthesize(self, request: TTSRequest) -> TTSResponse:
         warnings = self._warnings_for(request)
         try:
-            import soundfile as sf
-            from kokoro import KPipeline
+            import numpy as np
         except Exception as exc:
             raise ImportError("Install kokoro plus unitts[audio] to use the Kokoro provider") from exc
-        lang_code = self.options.get("lang_code") or (request.language or "en")[:1].lower()
-        if self._pipeline is None:
-            self._pipeline = KPipeline(lang_code=lang_code)
-        generator = self._pipeline(request.text or request.ssml or request.phonemes or "", voice=request.voice or self.options.get("voice", "af_heart"), speed=request.speed or 1.0)
-        _graphemes, _phonemes, audio = next(generator)
-        import tempfile
+        chunks = [audio.detach().cpu().numpy() if hasattr(audio, "detach") else np.asarray(audio)
+                  for _graphemes, _phonemes, audio in self._segments(request) if audio is not None]
+        if not chunks:
+            raise ValueError("Kokoro returned no audio")
+        return _write_float_wav(np.concatenate(chunks), 24000, {"provider": self.name}, warnings, request.sample_rate)
 
-        with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as handle:
-            output = Path(handle.name)
-        try:
-            sf.write(output, audio, request.sample_rate or 24000)
-            data = output.read_bytes()
-        finally:
-            output.unlink(missing_ok=True)
-        return TTSResponse(audio=data, sample_rate=request.sample_rate or 24000, metadata={"provider": self.name}, warnings=warnings)
+    def _segments(self, request: TTSRequest):
+        from kokoro import KPipeline
+
+        language = (request.language or "en").lower()
+        lang_code = self.options.get("lang_code") or {"en": "a", "en-us": "a", "en-gb": "b", "es": "e", "fr": "f", "hi": "h", "it": "i", "pt": "p", "ja": "j", "zh": "z"}.get(language, language)
+        if self._pipeline is None or getattr(self, "_lang_code", None) != lang_code:
+            self._pipeline = KPipeline(lang_code=lang_code, device=self.device)
+            self._lang_code = lang_code
+        return self._pipeline(request.text or request.ssml or request.phonemes or "", voice=request.voice or self.options.get("voice", "af_heart"), speed=request.speed or 1.0)
+
+    def stream(self, request: TTSRequest):
+        from unitts.utils.audio import float_pcm_chunk
+
+        for _graphemes, _phonemes, audio in self._segments(request):
+            if audio is not None:
+                yield float_pcm_chunk(audio, 24000)
 
     def cleanup(self) -> None:
         self._pipeline = None
@@ -77,7 +86,8 @@ class F5TTSProvider(HttpProvider):
         voice_cloning=True,
         speed=True,
         output_formats=["wav"],
-        generation_controls=True,
+        generation_controls=False,
+        supports_seed=True,
         notes="Requires the F5-TTS package; reference_text is needed for best cloning.",
         requires_gpu=True,
         min_gpu_vram_gb=8.0,
@@ -105,8 +115,9 @@ class F5TTSProvider(HttpProvider):
             ref_text=request.reference_text or "",
             gen_text=request.text or request.ssml or request.phonemes or "",
             seed=request.seed,
+            speed=request.speed if request.speed is not None else 1.0,
         )
-        return _write_float_wav(wav, sample_rate, {"provider": self.name}, warnings)
+        return _write_float_wav(wav, sample_rate, {"provider": self.name}, warnings, request.sample_rate)
 
     def cleanup(self) -> None:
         self._infer = None
@@ -152,7 +163,7 @@ class DiaProvider(HttpProvider):
             top_p=request.top_p or 0.95,
             cfg_scale=request.cfg_scale or 3.0,
         )
-        return _write_float_wav(audio, request.sample_rate or 44100, {"provider": self.name}, warnings)
+        return _write_float_wav(audio, 44100, {"provider": self.name}, warnings, request.sample_rate)
 
     def cleanup(self) -> None:
         self._model = None
@@ -229,6 +240,7 @@ class XTTSV2Provider(HttpProvider):
                 "text": request.text or request.ssml or request.phonemes or "",
                 "file_path": str(output),
                 "language": request.language or self.options.get("language", "en"),
+                "speed": request.speed if request.speed is not None else 1.0,
             }
             if request.reference_audio:
                 kwargs["speaker_wav"] = str(request.reference_audio[0])
@@ -238,7 +250,7 @@ class XTTSV2Provider(HttpProvider):
             data = output.read_bytes()
         finally:
             output.unlink(missing_ok=True)
-        return TTSResponse(audio=data, sample_rate=request.sample_rate or 24000, metadata={"provider": self.name, "voice": request.voice}, warnings=warnings)
+        return _read_wav_response(data, request, {"provider": self.name, "voice": request.voice}, warnings)
 
     def cleanup(self) -> None:
         self._model = None
@@ -255,12 +267,13 @@ class FishSpeechProvider(HttpProvider):
     """
 
     name = "fish-speech"
+    manages_device = True  # Hardware belongs to the HTTP server, not the notebook.
     capabilities = CapabilityMatrix(
         provider_type=ProviderType.GPU,
         languages=["auto"],
         voice_cloning=True,
         output_formats=["wav"],
-        generation_controls=True,
+        generation_controls=False,
         requires_gpu=True,
         notes="Connects to a self-hosted Fish Speech API; S2 requires 24 GB VRAM and emotion markers can be included in text.",
     )
@@ -299,12 +312,10 @@ class FishSpeechProvider(HttpProvider):
                 "configure endpoint=.../v1/tts; see docs/gpu-providers.md."
             ) from exc
         audio = _fish_speech_audio(response)
-        return TTSResponse(
-            audio=audio,
-            sample_rate=request.sample_rate or 24000,
-            metadata={"provider": self.name, "endpoint": endpoint},
-            warnings=warnings,
-        )
+        result = TTSResponse(audio=audio, metadata={"provider": self.name, "endpoint": endpoint}, warnings=warnings)
+        if result.sample_rate and request.sample_rate and result.sample_rate != request.sample_rate:
+            result.warnings.append(f"Fish Speech returned native {result.sample_rate} Hz; server-side resampling is not configured")
+        return result
 
 
 class QwenControls(BaseModel):
@@ -312,6 +323,13 @@ class QwenControls(BaseModel):
     temperature: float | None = Field(default=None, ge=0, le=2)
     top_p: float | None = Field(default=None, ge=0, le=1)
     voice_description: str | None = None
+
+
+class QwenStreamSettings(BaseModel):
+    streaming_mode: Literal["segments", "native"] = "segments"
+    stream_first_frames: int = Field(default=4, ge=1, le=128)
+    stream_emit_frames: int = Field(default=8, ge=1, le=128)
+    stream_context_frames: int = Field(default=72, ge=1, le=128)
 
 
 @ProviderRegistry.register("qwen3-tts")
@@ -334,14 +352,14 @@ class Qwen3TTSProvider(HttpProvider):
         provider_type=ProviderType.GPU,
         languages=["zh", "en", "de", "fr", "es", "it", "pt", "ja", "ko", "ar"],
         voice_cloning=True,
-        streaming=False,
+        streaming=True, streaming_mode="segments",
         voice_description=True,
         output_formats=["wav"],
         generation_controls=True,
         requires_gpu=True,
         min_gpu_vram_gb=8.0,
         notes="Supported features depend on the selected Qwen3-TTS model variant.",
-        execution_strategy="autoregressive", supports_seed=True,
+        supports_seed=True,
     )
 
     # Correct defaults for the qwen-tts PyPI package.
@@ -360,18 +378,53 @@ class Qwen3TTSProvider(HttpProvider):
     def __init__(self, *, device: str = "auto", **kwargs: Any) -> None:
         super().__init__(device=device, **kwargs)
         self._model: Any | None = None
+        self._runtime_info: dict[str, Any] = {}
+        self._stream_settings = QwenStreamSettings.model_validate(kwargs)
+        self.capabilities = self.configured_capabilities(kwargs)
+
+    @classmethod
+    def configured_capabilities(cls, options: dict[str, Any]) -> CapabilityMatrix:
+        settings = QwenStreamSettings.model_validate(options)
+        return cls.capabilities.model_copy(update={"streaming_mode": settings.streaming_mode})
+
+    @contextmanager
+    def _inference(self):
+        if self._model is None:
+            self._model = self._load_model()
+        try:
+            yield
+        except RuntimeError as exc:
+            if "device-side assert" in str(exc).lower():
+                raise RuntimeError(
+                    "Qwen CUDA device-side assertion. Invalid sampling probabilities can result from precision instability. "
+                    "Use dtype='auto' or dtype='float32' on T4-class GPUs. Restart the model worker before retrying "
+                    "(restart Python when managed=False); clearing the CUDA cache does not repair an asserted context. "
+                    f"Original error: {exc}"
+                ) from exc
+            raise
+
+    def stream(self, request: TTSRequest):
+        if self._stream_settings.streaming_mode == "segments":
+            yield from super().stream(request)
+            return
+
+        from unitts.providers.qwen_stream import stream_qwen
+
+        with self._inference():
+            yield from stream_qwen(self._model, request, self._call_inference, self._stream_settings)
 
     def synthesize(self, request: TTSRequest) -> TTSResponse:
         warnings = self._warnings_for(request)
-        if self._model is None:
-            self._model = self._load_model()
-        result = self._call_inference(request)
+        with self._inference():
+            result = self._call_inference(request)
         # The qwen_tts API returns (List[np.ndarray], sample_rate).
         audio_arrays, sample_rate = _unpack_qwen_result(result, request.sample_rate or 24000)
         import numpy as np
 
         audio = np.concatenate(audio_arrays) if len(audio_arrays) > 1 else audio_arrays[0]
-        return _write_float_wav(audio, int(sample_rate), {"provider": self.name, "voice": request.voice}, warnings)
+        return _write_float_wav(audio, int(sample_rate),
+                                {"provider": self.name, "voice": request.voice, **self._runtime_info},
+                                warnings, request.sample_rate)
 
     def _load_model(self) -> Any:
         import importlib
@@ -392,7 +445,31 @@ class Qwen3TTSProvider(HttpProvider):
             )
         model_id = self.options.get("model", self._DEFAULT_MODEL)
         if hasattr(model_cls, "from_pretrained"):
-            model = model_cls.from_pretrained(model_id)
+            load_options = {}
+            if module_name == self._DEFAULT_MODULE:
+                import torch
+
+                dtype_name = self.options.get("dtype", "auto")
+                # is_bf16_supported() can include emulation. A T4 (SM 7.5)
+                # must not select BF16 merely because a BF16 tensor can be created.
+                cuda = self.device.startswith("cuda")
+                native_bf16 = cuda and torch.cuda.get_device_capability(self.device)[0] >= 8
+                if dtype_name == "auto":
+                    dtype_name = "bfloat16" if native_bf16 and torch.cuda.is_bf16_supported() else "float32"
+                if dtype_name not in {"float32", "float16", "bfloat16"}:
+                    raise ValueError("Qwen dtype must be auto, float32, float16, or bfloat16")
+                if cuda and not native_bf16 and dtype_name in {"float16", "bfloat16"}:
+                    raise ValueError(
+                        "Qwen on T4-class/older CUDA GPUs requires dtype='auto' or 'float32'. "
+                        "FP16 can produce invalid sampling probabilities and CUDA device-side assertions; "
+                        "these GPUs lack native BF16 support. FP32 uses more memory and can be slower."
+                    )
+                # Qwen's wrapper has no .to(); placement must reach from_pretrained.
+                load_options = {"device_map": self.device, "dtype": getattr(torch, dtype_name),
+                                "attn_implementation": self.options.get("attn_implementation", "sdpa")}
+                self._runtime_info = {"model": model_id, "dtype": dtype_name,
+                                      "attn_implementation": load_options["attn_implementation"]}
+            model = model_cls.from_pretrained(model_id, **load_options)
         else:
             try:
                 model = model_cls(model=model_id, device=self.device)
@@ -407,7 +484,7 @@ class Qwen3TTSProvider(HttpProvider):
         code = (lang or "en").lower().split("-")[0]  # e.g. "en-US" → "en"
         return self._LANG_MAP.get(code, code)  # pass through if already full
 
-    def _call_inference(self, request: TTSRequest) -> Any:
+    def _call_inference(self, request: TTSRequest, *, voice_clone_prompt: Any = None) -> Any:
         overrides = QwenControls.model_validate(request.controls).model_dump(exclude_unset=True, exclude_none=True)
         for field, value in overrides.items():
             if field in request.model_fields_set and getattr(request, field) != value:
@@ -434,14 +511,11 @@ class Qwen3TTSProvider(HttpProvider):
                     "voice cloning. Configure a Qwen3-TTS model variant that supports "
                     "generate_voice_clone."
                 )
-            ref_audio = str(request.reference_audio[0])
-            return self._model.generate_voice_clone(
-                text=text,
-                language=language,
-                ref_audio=ref_audio,
-                ref_text=request.reference_text,
-                **generation,
+            reference = (
+                {"voice_clone_prompt": voice_clone_prompt} if voice_clone_prompt is not None else
+                {"ref_audio": str(request.reference_audio[0]), "ref_text": request.reference_text}
             )
+            return self._model.generate_voice_clone(text=text, language=language, **reference, **generation)
 
         # --- voice design path (description-driven) ---
         instruct = request.voice_description or _voice_description_from_request(request)
@@ -478,26 +552,37 @@ class Qwen3TTSProvider(HttpProvider):
         cleanup_torch()
 
 
-def _write_float_wav(audio: Any, sample_rate: int, metadata: dict[str, Any], warnings: list[str]) -> TTSResponse:
+def _read_wav_response(data: bytes, request: TTSRequest, metadata: dict[str, Any], warnings: list[str]) -> TTSResponse:
+    import soundfile as sf
+
+    audio, rate = sf.read(io.BytesIO(data))
+    return _write_float_wav(audio, rate, metadata, warnings, request.sample_rate)
+
+
+def _write_float_wav(audio: Any, sample_rate: int, metadata: dict[str, Any], warnings: list[str], target_rate: int | None = None) -> TTSResponse:
     try:
         import soundfile as sf
     except Exception as exc:
         raise ImportError("Install unitts[audio] for local open-weight audio output") from exc
-    import tempfile
 
     if hasattr(audio, "detach"):
         audio = audio.detach().cpu().numpy()
     elif hasattr(audio, "cpu") and hasattr(audio, "numpy"):
         audio = audio.cpu().numpy()
 
-    with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as handle:
-        output = Path(handle.name)
-    try:
-        sf.write(output, audio, sample_rate)
-        data = output.read_bytes()
-    finally:
-        output.unlink(missing_ok=True)
-    return TTSResponse(audio=data, sample_rate=sample_rate, metadata=metadata, warnings=warnings)
+    if target_rate is not None and target_rate != sample_rate:
+        try:
+            import librosa
+        except ImportError:
+            warnings.append(f"Requested sample rate {target_rate} requires unitts[audio]; returning native {sample_rate} Hz audio")
+        else:
+            audio = librosa.resample(audio, orig_sr=sample_rate, target_sr=target_rate, axis=0)
+            sample_rate = target_rate
+
+    output = io.BytesIO()
+    sf.write(output, audio, sample_rate, format="WAV")
+    return TTSResponse(audio=output.getvalue(), sample_rate=sample_rate,
+                       duration_seconds=len(audio) / sample_rate, metadata=metadata, warnings=warnings)
 
 
 def _fish_speech_audio(response: requests.Response) -> bytes:
@@ -533,25 +618,6 @@ def _voice_description_from_request(request: TTSRequest) -> str | None:
     return ", ".join(parts) if parts else None
 
 
-def _extract_audio_result(result: Any) -> Any:
-    """Normalise provider return values to a usable form."""
-    if isinstance(result, dict):
-        for key in (
-            "audio",
-            "audio_array",
-            "waveform",
-            "wav",
-            "speech",
-            "tts_speech",
-            "samples",
-        ):
-            if key in result:
-                audio = result[key]
-                sample_rate = result.get("sample_rate") or result.get("sampling_rate")
-                return (audio, sample_rate) if sample_rate else audio
-    return result
-
-
 def _unpack_qwen_result(result: Any, default_sr: int = 24000) -> tuple:
     """Unpack qwen_tts returns of ``(List[np.ndarray], sample_rate)``."""
     if isinstance(result, tuple) and len(result) == 2:
@@ -564,17 +630,3 @@ def _unpack_qwen_result(result: Any, default_sr: int = 24000) -> tuple:
     if isinstance(result, list):
         return result, default_sr
     return [result], default_sr
-
-
-def _accepted_kwargs(method: Any, kwargs: dict[str, Any]) -> dict[str, Any]:
-    import inspect
-
-    signature = inspect.signature(method)
-    parameters = signature.parameters
-    if any(parameter.kind is inspect.Parameter.VAR_KEYWORD for parameter in parameters.values()):
-        return {key: value for key, value in kwargs.items() if value is not None}
-    return {
-        key: value
-        for key, value in kwargs.items()
-        if value is not None and key in parameters
-    }

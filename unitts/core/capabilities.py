@@ -42,6 +42,7 @@ class Capabilities(BaseModel):
     voices: bool = True
     voice_cloning: bool = False
     streaming: bool = False
+    streaming_mode: Literal["none", "segments", "native"] = "none"
     ssml: bool = False
     emotion: bool = False
     emotions: list[str] = Field(default_factory=list)
@@ -61,9 +62,7 @@ class Capabilities(BaseModel):
     min_gpu_vram_gb: float | None = None
     max_text_length: int | None = None
     notes: str | None = None
-    execution_strategy: Literal["autoregressive", "flow_matching", "remote", "simple"] = "simple"
     supports_seed: bool = False
-    safe_pause_boundaries: bool = False
 
     @model_validator(mode="before")
     @classmethod

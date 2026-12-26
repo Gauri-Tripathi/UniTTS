@@ -154,10 +154,10 @@ async def test_sdk_and_service_execute_identical_provider_requests(monkeypatch, 
         text="Hello", language="en", reference=VoiceReference(uri="voice.wav", transcript="Reference words"),
         seed=11, controls={},
     )
-    with UniTTS(provider=provider_cls.name, device="cpu") as sdk:
+    with UniTTS(provider=provider_cls.name, device="cpu", managed=False) as sdk:
         direct = sdk.synthesize(request.to_tts_request())
     engine = engine_cls()
-    await engine.load(LoadContext(replica_id="test", device="cpu"))
+    await engine.load(LoadContext(device="cpu", settings={"managed": False}))
     response = await engine.generate(request, InferenceContext(request_id=request.request_id))
     await engine.unload()
     assert requests[0] == requests[1]
@@ -196,7 +196,7 @@ def test_generic_engine_process_uses_the_same_client_as_indextts(tmp_path, monke
         cwd=root, log_path=tmp_path / "generic-worker.log",
     )
     try:
-        assert worker.call({"operation": "load", "context": {"replica_id": "test", "device": "cpu"}}, timeout=15)["loaded"]
+        assert worker.call({"operation": "load", "context": {"device": "cpu"}}, timeout=15)["loaded"]
         response = worker.call({"operation": "generate", "request": {"text": "hello", "engine_id": "dummy"}}, timeout=15)
         assert base64.b64decode(response["audio_base64"]).startswith(b"RIFF")
         assert worker.call({"operation": "unload"}, timeout=15)["unloaded"]
@@ -205,5 +205,13 @@ def test_generic_engine_process_uses_the_same_client_as_indextts(tmp_path, monke
     assert worker.process.poll() is not None
 
 
-def test_provider_discovery_never_advertises_sdk_streaming():
-    assert not any(provider.capabilities.streaming for provider in ProviderRegistry.all().values())
+def test_provider_discovery_only_advertises_implemented_streaming():
+    providers = {p.name: p for p in ProviderRegistry.all().values() if p.capabilities.streaming}
+    assert {name: provider.capabilities.streaming_mode for name, provider in providers.items()} == {
+        "piper": "segments",
+        "kokoro": "segments",
+        "qwen3-tts": "segments",
+        "indextts-2.5": "segments",
+        "glm-tts": "native",
+        "qwen-omni": "native",
+    }

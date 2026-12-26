@@ -50,6 +50,51 @@ def test_piper_load_and_synthesis_without_downloads(tmp_path, monkeypatch, empty
         assert result.duration_seconds == 200 / 22050
 
 
+def test_piper_cpu_thread_budget_and_pauses(tmp_path, monkeypatch):
+    import io
+    import wave
+
+    from unitts import TTSRequest
+
+    np = pytest.importorskip("numpy")
+    pytest.importorskip("soundfile")
+    model = tmp_path / "en_US-lessac-medium.onnx"
+    model.touch()
+    model.with_suffix(".onnx.json").write_text("{}", encoding="utf-8")
+    config = SimpleNamespace(sample_rate=16000)
+    audio = SimpleNamespace(audio_float_array=np.ones(320, dtype=np.float32) * 0.5)
+    session_options = SimpleNamespace(add_session_config_entry=Mock())
+    create_session = Mock()
+    create_voice = Mock(return_value=SimpleNamespace(config=config, synthesize=lambda *args, **kwargs: iter([audio, audio])))
+    monkeypatch.setitem(sys.modules, "onnxruntime", SimpleNamespace(
+        SessionOptions=lambda: session_options, InferenceSession=create_session,
+    ))
+    monkeypatch.setitem(sys.modules, "piper.config", SimpleNamespace(
+        SynthesisConfig=SimpleNamespace, PiperConfig=SimpleNamespace(from_dict=lambda _: config),
+    ))
+    monkeypatch.setitem(sys.modules, "piper.voice", SimpleNamespace(PiperVoice=create_voice))
+    monkeypatch.setitem(sys.modules, "piper.download_voices", SimpleNamespace(download_voice=Mock()))
+
+    with UniTTS(provider="piper", device="cpu", managed=False, model_cache=tmp_path,
+                cpu_threads=4, sentence_pause_seconds=0.125) as tts:
+        result = tts.synthesize("Hello. Again.")
+        chunks = list(tts.stream(TTSRequest(text="Hello. Again.")))
+
+    create_session.assert_called_once_with(str(model), sess_options=session_options, providers=["CPUExecutionProvider"])
+    create_voice.assert_called_once_with(session=create_session.return_value, config=config)
+    assert session_options.intra_op_num_threads == 4
+    session_options.add_session_config_entry.assert_called_once_with("session.intra_op.allow_spinning", "0")
+    assert result.metadata["cpu_threads"] == 4
+    assert result.duration_seconds == 2640 / 16000
+    with wave.open(io.BytesIO(result.audio)) as reader:
+        wav_pcm = reader.readframes(reader.getnframes())
+    for data in (wav_pcm, b"".join(chunk.data for chunk in chunks)):
+        assert len(data) == 5280
+        assert any(data[:640]) and any(data[4640:])
+        assert data[640:4640] == bytes(4000)
+    assert chunks[-1].final and chunks[-1].start_sample == 2640
+
+
 @responses.activate
 def test_piper_voice_list_uses_catalog_without_version_specific_helper(monkeypatch):
     catalog = "https://example.test/voices.json"
@@ -73,7 +118,10 @@ def test_cpu_and_api_skip_gpu_detection(monkeypatch, provider):
     resolve = Mock(return_value="cpu")
     monkeypatch.setattr("unitts.core.engine.resolve_device", resolve)
     with UniTTS(provider=provider):
-        resolve.assert_called_once_with("cpu", min_vram_gb=None)
+        if provider == "piper":
+            resolve.assert_not_called()  # Even CPU model packages stay outside Colab's kernel.
+        else:
+            resolve.assert_called_once_with("cpu", min_vram_gb=None)
 
 
 def test_cli_mp3_provider_selects_matching_default(monkeypatch):

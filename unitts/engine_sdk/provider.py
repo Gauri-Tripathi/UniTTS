@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import queue
+import threading
 from collections.abc import AsyncIterator
 from typing import ClassVar
 
@@ -23,6 +25,7 @@ from unitts.contracts import (
 from unitts.core.engine import UniTTS
 from unitts.core.provider import BaseProvider
 from unitts.engine_sdk.engine import SpeechEngine
+from unitts.utils.tasks import await_owned
 
 
 class ProviderEngine(SpeechEngine):
@@ -52,13 +55,13 @@ class ProviderEngine(SpeechEngine):
         if self._tts is None:
             raise RuntimeError("Engine is not loaded")
         if request.streaming:
-            raise UnsupportedCapabilityError("Streaming is not implemented by the SDK")
+            raise UnsupportedCapabilityError("Use engine.stream() for streaming requests")
         capabilities = self._tts.capabilities
         if request.output_format.value not in capabilities.output_formats:
             raise UnsupportedCapabilityError(f"Supported output formats: {', '.join(capabilities.output_formats)}")
         self.validate_controls(request)
         try:
-            result = await asyncio.to_thread(self._tts.synthesize, request.to_tts_request())
+            result = await await_owned(asyncio.to_thread(self._tts.synthesize, request.to_tts_request()))
         except BaseException:
             self._has_generated = False
             raise
@@ -71,12 +74,66 @@ class ProviderEngine(SpeechEngine):
         )
 
     async def stream(self, request: SynthesisRequest, context: InferenceContext) -> AsyncIterator[AudioChunk]:
-        raise UnsupportedCapabilityError("Streaming is not implemented by the SDK")
-        yield
+        if self._tts is None:
+            raise RuntimeError("Engine is not loaded")
+        if not self._tts.capabilities.streaming:
+            raise UnsupportedCapabilityError("This provider does not implement streaming")
+        self.validate_controls(request)
+        iterator = self._tts.stream(request.to_tts_request())
+        stopped = threading.Event()
+        chunks: queue.Queue[AudioChunk | Exception | None] = queue.Queue(maxsize=2)
+
+        def put(item: AudioChunk | Exception | None) -> None:
+            while not stopped.is_set():
+                try:
+                    chunks.put(item, timeout=0.1)
+                    return
+                except queue.Full:
+                    pass
+
+        def produce() -> None:
+            try:
+                try:
+                    while not stopped.is_set():
+                        try:
+                            chunk = next(iterator)
+                        except StopIteration:
+                            break
+                        if stopped.is_set():
+                            break
+                        put(chunk)
+                finally:
+                    close = getattr(iterator, "close", None)
+                    if close:
+                        close()
+            except Exception as exc:
+                put(exc)
+            finally:
+                put(None)
+
+        producer = threading.Thread(target=produce, daemon=True)
+        producer.start()
+        try:
+            while True:
+                try:
+                    item = await asyncio.to_thread(chunks.get, True, 0.1)
+                except queue.Empty:
+                    continue
+                if item is None:
+                    return
+                if isinstance(item, Exception):
+                    self._has_generated = False
+                    raise item
+                self._has_generated = True
+                yield item.model_copy(update={"request_id": context.request_id})
+        finally:
+            stopped.set()
+            # Keep the model/GPU reservation until any in-flight generation returns.
+            await await_owned(asyncio.to_thread(producer.join))
 
     async def unload(self) -> None:
         if self._tts is not None:
-            await asyncio.to_thread(self._tts.cleanup)
+            await await_owned(asyncio.to_thread(self._tts.cleanup))
         self._tts = None
         self._has_generated = False
 
@@ -86,7 +143,7 @@ class ProviderEngine(SpeechEngine):
 
     async def health(self) -> EngineHealth:
         return EngineHealth(
-            healthy=self._tts is not None,
+            healthy=self._tts is not None and self._has_generated,
             state=ReplicaState.WARM if self._has_generated else ReplicaState.UNLOADED,
             message="Model loads on first synthesis" if self._tts and not self._has_generated else None,
         )

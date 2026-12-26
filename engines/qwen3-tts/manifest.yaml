@@ -8,10 +8,10 @@ entrypoint: unitts.engines.qwen3_tts:Qwen3TTSEngine
 upstream_code: https://github.com/QwenLM/Qwen3-TTS
 checkpoints: [Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice]
 capabilities:
-  streaming: false
+  streaming: true
+  streaming_mode: segments
   voice_cloning: true
   languages: [en, zh, de, fr, es, it, pt, ja, ko, ar]
-  execution_strategy: autoregressive
 hardware: {accelerator: cuda, min_vram_gb: 8, min_driver: verify, cuda_runtime: verify, compute_capability: verify, peak_load_memory_mb: 8192}
 license: {code: Apache-2.0 (verify upstream version), weights: checkpoint-specific; verify, commercial_use: verify}
-limitations: [Requires isolated qwen-tts and Torch dependencies, Streaming is not validated]
+limitations: [Requires isolated qwen-tts and Torch dependencies, Streaming generates independent text segments; real-GPU validation required]

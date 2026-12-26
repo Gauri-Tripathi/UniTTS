@@ -14,7 +14,7 @@ class FailingEngine(DummyEngine):
 @pytest.mark.asyncio
 async def test_worker_failure_is_isolated_and_marked_failed() -> None:
     worker = EngineWorker(FailingEngine())
-    await worker.load(LoadContext(replica_id="failing"))
+    await worker.load(LoadContext())
     with pytest.raises(RuntimeError, match="model process failure"):
         await worker.generate(SynthesisRequest(text="hello"), InferenceContext(request_id="r"))
     assert worker.state is ReplicaState.FAILED
